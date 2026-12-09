@@ -3,40 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>집중 정원</title>
+<title>집중 우주선</title>
 <style>
-body{margin:0;font-family:system-ui,sans-serif;background:#f3f6ee;color:#233023;text-align:center}
+body{margin:0;font-family:system-ui,sans-serif;background:#0d1030;color:#eef0ff;text-align:center}
 main{max-width:420px;margin:0 auto;padding:16px}
-.card{background:#fff;border-radius:18px;padding:16px;margin-bottom:12px}
-#pet{font-size:96px;line-height:1.25}
+.card{background:#1b1f4a;border-radius:18px;padding:16px;margin-bottom:12px}
+#place{font-size:96px;line-height:1.25}
+#map{font-size:22px;letter-spacing:2px}
 #time{font-size:52px;font-weight:700;font-variant-numeric:tabular-nums}
-video{width:140px;border-radius:12px;transform:scaleX(-1);background:#222;aspect-ratio:4/3;object-fit:cover}
-button{border:0;border-radius:12px;padding:12px 16px;font-size:16px;background:#3f7d4e;color:#fff;margin:4px}
-button.sub{background:#dfe8da;color:#233023}
+video{width:220px;border-radius:12px;background:#222;aspect-ratio:4/3;object-fit:contain}
+button{border:0;border-radius:12px;padding:12px 16px;font-size:16px;background:#5b6cff;color:#fff;margin:4px}
+button.sub{background:#343a73}
 button:disabled{opacity:.4}
-progress{width:100%;height:12px;accent-color:#3f7d4e}
-small{color:#667366}
+progress{width:100%;height:12px;accent-color:#ffd166}
+small{color:#a6abd8}
 </style>
 </head>
 <body>
 <main>
   <div class="card">
-    <div>
-      <button class="sub" id="plantBtn">🌱 식물</button>
-      <button class="sub" id="animalBtn">🐣 동물</button>
-    </div>
-    <div id="pet"></div>
+    <div id="place"></div>
     <b id="stage"></b>
     <progress id="bar" max="1" value="0"></progress>
-    <small id="next"></small><br>
-    <button id="feed"></button>
-    <div>⭐ <b id="points">0</b> P</div>
+    <small id="next"></small>
+    <div id="map"></div>
+    <div>⛽ <b id="points">0</b> P</div>
   </div>
   <div class="card">
     <div id="time">00:00:00</div>
-    <div id="status">시작을 누르면 카메라가 켜져</div>
-    <small>오늘 집중 시간 · 1분 = 1P</small><br>
+    <div id="status">카메라가 책상을 보게 세우고 시작해</div>
+    <small>오늘 집중 시간 · 1분 = 1P · 뽀모도로 완주 +5P</small><br>
+    <label><input type="checkbox" id="pomo"> 🍅 뽀모도로 (25분 집중 + 5분 휴식)</label>
+    <div id="pomoInfo"></div>
     <video id="cam" playsinline muted></video><br>
+    <small id="lens"></small><br>
+    <button class="sub" id="flip">🔄 앞/뒤 카메라</button>
     <button id="start">공부 시작</button>
   </div>
   <small>영상은 저장하거나 전송하지 않고 이 기기 안에서만 분석해.</small>
@@ -44,74 +45,103 @@ small{color:#667366}
 <script>
 const $ = id => document.getElementById(id);
 const KEY = 'focusGarden.v1';
-const COST = 10;
-const NEED = [0, 3, 8, 15, 25]; // 단계별 필요한 먹이 횟수
-const KINDS = {
-  plant: { icons:['🌰','🌱','🌿','🪴','🌳'], names:['씨앗','새싹','풀잎','화분','나무'], verb:'💧 물 주기' },
-  animal:{ icons:['🥚','🐣','🐥','🐔','🦚'], names:['알','부화','병아리','닭','공작'], verb:'🌾 밥 주기' }
-};
+const STOPS = [[0,'🌍','지구'],[30,'🛰️','우주정거장'],[100,'🌕','달'],[300,'🔴','화성'],[700,'🟠','목성'],[1200,'🪐','토성'],[2500,'🔵','해왕성']];
 const today = () => new Date().toLocaleDateString('sv');
-let s = { day: today(), sec:0, points:0, carry:0, kind:'plant', fed:{plant:0, animal:0} };
+let s = { day: today(), sec:0, points:0, carry:0 };
 try { s = Object.assign(s, JSON.parse(localStorage.getItem(KEY))); } catch(e) {}
+if (s.fed) { s.points += (s.fed.plant + s.fed.animal) * 10; delete s.fed; delete s.kind; } // 예전 버전에서 쓴 포인트 돌려주기
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch(e) {} };
 function rollDay(){ if (s.day !== today()) { s.day = today(); s.sec = 0; } }
 
+const FOCUS = 25*60, BREAK = 5*60, BONUS = 5;
+let focused = 0, breakEnd = 0, audio;
+const mmss = t => String(Math.floor(t/60)).padStart(2,'0') + ':' + String(Math.floor(t%60)).padStart(2,'0');
+function beep(){
+  navigator.vibrate?.(500);
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  g.gain.value = .2; o.frequency.value = 880; o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + .6);
+}
 function render(){
-  const k = KINDS[s.kind], fed = s.fed[s.kind];
-  let i = 0; while (i < NEED.length-1 && fed >= NEED[i+1]) i++;
-  const last = i === NEED.length-1;
-  $('pet').textContent = k.icons[i];
-  $('stage').textContent = k.names[i];
-  $('bar').value = last ? 1 : (fed - NEED[i]) / (NEED[i+1] - NEED[i]);
-  $('next').textContent = last ? '다 컸어! 🎉' : `다음 단계까지 ${NEED[i+1]-fed}번`;
-  $('feed').textContent = `${k.verb} (${COST}P)`;
-  $('feed').disabled = last || s.points < COST;
+  $('pomoInfo').textContent = !$('pomo').checked ? '' :
+    breakEnd ? `☕ 휴식 ${mmss(Math.max(0, Math.ceil((breakEnd - Date.now())/1000)))}` :
+    `🍅 남은 집중 ${mmss(Math.ceil(FOCUS - focused))}`;
+  let i = 0; while (i < STOPS.length-1 && s.points >= STOPS[i+1][0]) i++;
+  const next = STOPS[i+1];
+  $('place').textContent = STOPS[i][1];
+  $('stage').textContent = STOPS[i][2] + ' 도착';
+  $('bar').value = next ? (s.points - STOPS[i][0]) / (next[0] - STOPS[i][0]) : 1;
+  $('next').textContent = next ? `🚀 ${next[2]}까지 ${next[0]-s.points}P` : '태양계 끝까지 왔어! 🎉';
+  $('map').textContent = STOPS.map((p, n) => n === i ? '🚀' : n < i ? p[1] : '·').join(' ');
   $('points').textContent = s.points;
   const t = Math.floor(s.sec);
   $('time').textContent = [t/3600, t/60%60, t%60].map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
 }
-$('feed').onclick = () => { if (s.points >= COST) { s.points -= COST; s.fed[s.kind]++; save(); render(); } };
-$('plantBtn').onclick = () => { s.kind='plant'; save(); render(); };
-$('animalBtn').onclick = () => { s.kind='animal'; save(); render(); };
+let stream, timer, wake, running = false, facing = 'environment';
+let lastTick = 0, lastMove = 0, prev = null;
+const IDLE_MS = 90000; // 읽거나 생각하는 시간은 봐줌
+const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 48;
+const ctx = canvas.getContext('2d', { willReadFrequently:true });
 
-let landmarker, stream, timer, wake, running = false;
-let lastTick = 0, lastFace = 0, closedSince = 0;
-const AWAY_MS = 15000;   // 필기할 때 고개 숙이는 건 봐줌
-const SLEEP_MS = 20000;
+// 직전 화면과 달라진 픽셀 비율 (전체 밝기 변화는 빼고 계산)
+function motion(){
+  ctx.drawImage($('cam'), 0, 0, 64, 48);
+  const d = ctx.getImageData(0, 0, 64, 48).data, g = [];
+  for (let i = 0; i < d.length; i += 4) g.push((d[i] + d[i+1] + d[i+2]) / 3);
+  let ratio = 0;
+  if (prev) {
+    const shift = g.reduce((a, v, i) => a + v - prev[i], 0) / g.length;
+    ratio = g.filter((v, i) => Math.abs(v - prev[i] - shift) > 20).length / g.length;
+  }
+  prev = g;
+  return ratio;
+}
 
-async function loadModel(){
-  const v = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-  const { FaceLandmarker, FilesetResolver } = await import(v + '/vision_bundle.mjs');
-  const files = await FilesetResolver.forVisionTasks(v + '/wasm');
-  return FaceLandmarker.createFromOptions(files, {
-    baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' },
-    runningMode:'VIDEO', numFaces:1, outputFaceBlendshapes:true
-  });
+// 0.5배(초광각)로 열기: 초광각 렌즈를 찾고, 없으면 줌을 0.5로. 둘 다 안 되면 기본 화각
+async function openCamera(){
+  const open = v => navigator.mediaDevices.getUserMedia({ video:v, audio:false });
+  let st = await open({ facingMode:facing }), wide = false;
+  try {
+    const side = facing === 'user' ? /front|전면|앞/i : /back|rear|후면|뒷/i;
+    const cam = (await navigator.mediaDevices.enumerateDevices())
+      .find(d => d.kind === 'videoinput' && /ultra|울트라|초광각/i.test(d.label) && side.test(d.label));
+    if (cam) {
+      st.getTracks().forEach(t => t.stop());
+      try { st = await open({ deviceId:{ exact:cam.deviceId } }); wide = true; }
+      catch(e) { st = await open({ facingMode:facing }); }
+    }
+    const track = st.getVideoTracks()[0], zoom = track.getCapabilities?.().zoom;
+    if (!wide && zoom && zoom.min < 1) {
+      await track.applyConstraints({ advanced:[{ zoom:Math.max(.5, zoom.min) }] });
+      wide = true;
+    }
+  } catch(e) { console.warn(e); }
+  $('lens').textContent = wide ? '📷 광각 적용' : '📷 기본 화각 (이 카메라는 0.5배를 못 켰어)';
+  return st;
 }
 
 function tick(){
   const now = performance.now();
   const dt = Math.min((now - lastTick)/1000, 1); // 화면이 꺼졌던 시간은 안 셈
   lastTick = now;
-  if (document.hidden || $('cam').readyState < 2) return;
-  const r = landmarker.detectForVideo($('cam'), now);
-  const face = r.faceLandmarks.length > 0;
-  if (face) {
-    lastFace = now;
-    const cats = r.faceBlendshapes?.[0]?.categories || [];
-    const blink = n => cats.find(c => c.categoryName === n)?.score || 0;
-    const closed = blink('eyeBlinkLeft') > .65 && blink('eyeBlinkRight') > .65;
-    closedSince = closed ? (closedSince || now) : 0;
+  if (breakEnd) {
+    if (Date.now() < breakEnd) { $('status').textContent = '☕ 쉬는 시간'; return render(); }
+    breakEnd = 0; lastMove = now; prev = null; beep();
   }
-  const away = now - lastFace > AWAY_MS;
-  const sleeping = closedSince && now - closedSince > SLEEP_MS;
-  if (away) $('status').textContent = '⏸ 자리 비움';
-  else if (sleeping) $('status').textContent = '😴 졸고 있어?';
+  if (document.hidden || $('cam').readyState < 2) return;
+  const m = motion();
+  if (m > .01 && m < .6) lastMove = now; // 너무 크면 카메라를 옮긴 것
+  if (now - lastMove > IDLE_MS) $('status').textContent = '⏸ 움직임 없음';
   else {
     $('status').textContent = '🔥 집중 중';
     rollDay();
     s.sec += dt; s.carry += dt;
     while (s.carry >= 60) { s.carry -= 60; s.points++; }
+    if ($('pomo').checked) {
+      focused += dt;
+      if (focused >= FOCUS) { focused = 0; s.points += BONUS; breakEnd = Date.now() + BREAK*1000; beep(); }
+    }
     save();
   }
   render();
@@ -119,6 +149,7 @@ function tick(){
 
 function stop(msg){
   running = false;
+  breakEnd = 0;
   clearInterval(timer);
   stream?.getTracks().forEach(t => t.stop());
   wake?.release().catch(()=>{}); wake = null;
@@ -131,24 +162,26 @@ document.addEventListener('visibilitychange', () => { if (running && !document.h
 $('start').onclick = async () => {
   if (running) return stop();
   $('start').disabled = true;
+  try { audio = audio || new AudioContext(); audio.resume(); } catch(e) {}
   $('status').textContent = '준비 중… (처음엔 조금 걸려)';
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user' }, audio:false });
+    stream = await openCamera();
     $('cam').srcObject = stream;
     await $('cam').play();
-    landmarker = landmarker || await loadModel();
     running = true;
-    lastTick = performance.now(); lastFace = 0; closedSince = 0;
-    lastFace = -AWAY_MS; // 얼굴이 처음 보이기 전엔 안 셈
+    lastTick = performance.now(); prev = null;
+    lastMove = -IDLE_MS; // 손이 처음 움직이기 전엔 안 셈
     $('start').textContent = '그만하기';
     timer = setInterval(tick, 500);
     keepAwake();
   } catch (e) {
     console.error(e);
-    stop(e.name === 'NotAllowedError' ? '카메라 권한을 허용해 줘' : '카메라나 인식 모델을 못 불러왔어');
+    stop(e.name === 'NotAllowedError' ? '카메라 권한을 허용해 줘' : '카메라를 못 켰어');
   }
   $('start').disabled = false;
 };
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; if (running) { stop(); $('start').click(); } };
+$('pomo').onchange = () => { focused = 0; breakEnd = 0; render(); };
 rollDay(); render();
 </script>
 </body>
