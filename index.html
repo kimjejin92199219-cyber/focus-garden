@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>집중 정원</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#f3f6ee;color:#233023;text-align:center}
+main{max-width:420px;margin:0 auto;padding:16px}
+.card{background:#fff;border-radius:18px;padding:16px;margin-bottom:12px}
+#pet{font-size:96px;line-height:1.25}
+#time{font-size:52px;font-weight:700;font-variant-numeric:tabular-nums}
+video{width:140px;border-radius:12px;transform:scaleX(-1);background:#222;aspect-ratio:4/3;object-fit:cover}
+button{border:0;border-radius:12px;padding:12px 16px;font-size:16px;background:#3f7d4e;color:#fff;margin:4px}
+button.sub{background:#dfe8da;color:#233023}
+button:disabled{opacity:.4}
+progress{width:100%;height:12px;accent-color:#3f7d4e}
+small{color:#667366}
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <div>
+      <button class="sub" id="plantBtn">🌱 식물</button>
+      <button class="sub" id="animalBtn">🐣 동물</button>
+    </div>
+    <div id="pet"></div>
+    <b id="stage"></b>
+    <progress id="bar" max="1" value="0"></progress>
+    <small id="next"></small><br>
+    <button id="feed"></button>
+    <div>⭐ <b id="points">0</b> P</div>
+  </div>
+  <div class="card">
+    <div id="time">00:00:00</div>
+    <div id="status">시작을 누르면 카메라가 켜져</div>
+    <small>오늘 집중 시간 · 1분 = 1P</small><br>
+    <video id="cam" playsinline muted></video><br>
+    <button id="start">공부 시작</button>
+  </div>
+  <small>영상은 저장하거나 전송하지 않고 이 기기 안에서만 분석해.</small>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'focusGarden.v1';
+const COST = 10;
+const NEED = [0, 3, 8, 15, 25]; // 단계별 필요한 먹이 횟수
+const KINDS = {
+  plant: { icons:['🌰','🌱','🌿','🪴','🌳'], names:['씨앗','새싹','풀잎','화분','나무'], verb:'💧 물 주기' },
+  animal:{ icons:['🥚','🐣','🐥','🐔','🦚'], names:['알','부화','병아리','닭','공작'], verb:'🌾 밥 주기' }
+};
+const today = () => new Date().toLocaleDateString('sv');
+let s = { day: today(), sec:0, points:0, carry:0, kind:'plant', fed:{plant:0, animal:0} };
+try { s = Object.assign(s, JSON.parse(localStorage.getItem(KEY))); } catch(e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch(e) {} };
+function rollDay(){ if (s.day !== today()) { s.day = today(); s.sec = 0; } }
+
+function render(){
+  const k = KINDS[s.kind], fed = s.fed[s.kind];
+  let i = 0; while (i < NEED.length-1 && fed >= NEED[i+1]) i++;
+  const last = i === NEED.length-1;
+  $('pet').textContent = k.icons[i];
+  $('stage').textContent = k.names[i];
+  $('bar').value = last ? 1 : (fed - NEED[i]) / (NEED[i+1] - NEED[i]);
+  $('next').textContent = last ? '다 컸어! 🎉' : `다음 단계까지 ${NEED[i+1]-fed}번`;
+  $('feed').textContent = `${k.verb} (${COST}P)`;
+  $('feed').disabled = last || s.points < COST;
+  $('points').textContent = s.points;
+  const t = Math.floor(s.sec);
+  $('time').textContent = [t/3600, t/60%60, t%60].map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
+}
+$('feed').onclick = () => { if (s.points >= COST) { s.points -= COST; s.fed[s.kind]++; save(); render(); } };
+$('plantBtn').onclick = () => { s.kind='plant'; save(); render(); };
+$('animalBtn').onclick = () => { s.kind='animal'; save(); render(); };
+
+let landmarker, stream, timer, wake, running = false;
+let lastTick = 0, lastFace = 0, closedSince = 0;
+const AWAY_MS = 15000;   // 필기할 때 고개 숙이는 건 봐줌
+const SLEEP_MS = 20000;
+
+async function loadModel(){
+  const v = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const { FaceLandmarker, FilesetResolver } = await import(v + '/vision_bundle.mjs');
+  const files = await FilesetResolver.forVisionTasks(v + '/wasm');
+  return FaceLandmarker.createFromOptions(files, {
+    baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' },
+    runningMode:'VIDEO', numFaces:1, outputFaceBlendshapes:true
+  });
+}
+
+function tick(){
+  const now = performance.now();
+  const dt = Math.min((now - lastTick)/1000, 1); // 화면이 꺼졌던 시간은 안 셈
+  lastTick = now;
+  if (document.hidden || $('cam').readyState < 2) return;
+  const r = landmarker.detectForVideo($('cam'), now);
+  const face = r.faceLandmarks.length > 0;
+  if (face) {
+    lastFace = now;
+    const cats = r.faceBlendshapes?.[0]?.categories || [];
+    const blink = n => cats.find(c => c.categoryName === n)?.score || 0;
+    const closed = blink('eyeBlinkLeft') > .65 && blink('eyeBlinkRight') > .65;
+    closedSince = closed ? (closedSince || now) : 0;
+  }
+  const away = now - lastFace > AWAY_MS;
+  const sleeping = closedSince && now - closedSince > SLEEP_MS;
+  if (away) $('status').textContent = '⏸ 자리 비움';
+  else if (sleeping) $('status').textContent = '😴 졸고 있어?';
+  else {
+    $('status').textContent = '🔥 집중 중';
+    rollDay();
+    s.sec += dt; s.carry += dt;
+    while (s.carry >= 60) { s.carry -= 60; s.points++; }
+    save();
+  }
+  render();
+}
+
+function stop(msg){
+  running = false;
+  clearInterval(timer);
+  stream?.getTracks().forEach(t => t.stop());
+  wake?.release().catch(()=>{}); wake = null;
+  $('start').textContent = '공부 시작';
+  $('status').textContent = msg || '쉬는 중';
+}
+async function keepAwake(){ try { wake = await navigator.wakeLock.request('screen'); } catch(e) {} }
+document.addEventListener('visibilitychange', () => { if (running && !document.hidden) keepAwake(); });
+
+$('start').onclick = async () => {
+  if (running) return stop();
+  $('start').disabled = true;
+  $('status').textContent = '준비 중… (처음엔 조금 걸려)';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user' }, audio:false });
+    $('cam').srcObject = stream;
+    await $('cam').play();
+    landmarker = landmarker || await loadModel();
+    running = true;
+    lastTick = performance.now(); lastFace = 0; closedSince = 0;
+    lastFace = -AWAY_MS; // 얼굴이 처음 보이기 전엔 안 셈
+    $('start').textContent = '그만하기';
+    timer = setInterval(tick, 500);
+    keepAwake();
+  } catch (e) {
+    console.error(e);
+    stop(e.name === 'NotAllowedError' ? '카메라 권한을 허용해 줘' : '카메라나 인식 모델을 못 불러왔어');
+  }
+  $('start').disabled = false;
+};
+rollDay(); render();
+</script>
+</body>
+</html>
