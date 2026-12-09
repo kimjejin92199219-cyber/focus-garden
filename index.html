@@ -8,9 +8,16 @@
 body{margin:0;font-family:system-ui,sans-serif;background:#0d1030;color:#eef0ff;text-align:center}
 main{max-width:420px;margin:0 auto;padding:16px}
 .card{background:#1b1f4a;border-radius:18px;padding:16px;margin-bottom:12px}
-#place{font-size:96px;line-height:1.25}
-#map{font-size:22px;letter-spacing:2px}
-#time{font-size:52px;font-weight:700;font-variant-numeric:tabular-nums}
+.route{display:grid;grid-template-columns:1fr auto 1.4fr auto 1fr;align-items:center;margin-bottom:8px}
+.route small{display:block}
+.route .ic{font-size:36px}
+.route .now .ic{font-size:72px}
+#map{font-size:12px;color:#a6abd8;margin:8px 0}
+#map b{color:#ffd166}
+.times{display:flex;justify-content:space-around;margin-bottom:8px}
+.times div div{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+#warn{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;padding:24px}
+#warn[hidden]{display:none}
 video{width:220px;border-radius:12px;background:#222;aspect-ratio:4/3;object-fit:contain}
 button{border:0;border-radius:12px;padding:12px 16px;font-size:16px;background:#5b6cff;color:#fff;margin:4px}
 button.sub{background:#343a73}
@@ -22,39 +29,52 @@ small{color:#a6abd8}
 <body>
 <main>
   <div class="card">
-    <div id="place"></div>
-    <b id="stage"></b>
+    <div class="route">
+      <div><small>떠나온 곳</small><div class="ic" id="fromIc"></div><small id="fromName"></small></div>
+      <span>→</span>
+      <div class="now"><small>지금 여기</small><div class="ic" id="nowIc"></div><b id="nowName"></b></div>
+      <span>→</span>
+      <div><small>다음 목적지</small><div class="ic" id="nextIc"></div><small id="nextName"></small></div>
+    </div>
     <progress id="bar" max="1" value="0"></progress>
-    <small id="next"></small>
     <div id="map"></div>
-    <div>⛽ <b id="points">0</b> P</div>
+    <div>⛽ 모은 포인트 <b id="points">0</b> P</div>
+    <button id="go"></button>
   </div>
   <div class="card">
-    <div id="time">00:00:00</div>
+    <div class="times">
+      <div><small>현재 집중</small><div id="session">00:00:00</div></div>
+      <div><small>오늘 집중</small><div id="time">00:00:00</div></div>
+    </div>
     <div id="status">카메라가 책상을 보게 세우고 시작해</div>
-    <small>오늘 집중 시간 · 1분 = 1P · 뽀모도로 완주 +5P</small><br>
+    <small>1분 = 1P · 뽀모도로 완주 +5P</small><br>
     <label><input type="checkbox" id="pomo"> 🍅 뽀모도로 (25분 집중 + 5분 휴식)</label>
     <div id="pomoInfo"></div>
     <video id="cam" playsinline muted></video><br>
     <small id="lens"></small><br>
     <button class="sub" id="flip">🔄 앞/뒤 카메라</button>
-    <button id="start">공부 시작</button>
+    <button id="start">공부 시작</button><br>
+    <button class="sub" id="long">🛌 긴 쉬는 시간</button>
+    <button class="sub" id="end">🏁 오늘 공부 종료</button>
   </div>
   <small>영상은 저장하거나 전송하지 않고 이 기기 안에서만 분석해.</small>
 </main>
+<div id="warn" hidden><div class="card"><h2>⚠️ 10분 넘게 쉬었어!</h2><p>우주선이 멈춰 있어. 다시 책상으로!</p><button id="warnOk">알겠어</button></div></div>
 <script>
 const $ = id => document.getElementById(id);
 const KEY = 'focusGarden.v1';
 const STOPS = [[0,'🌍','지구'],[30,'🛰️','우주정거장'],[100,'🌕','달'],[300,'🔴','화성'],[700,'🟠','목성'],[1200,'🪐','토성'],[2500,'🔵','해왕성']];
 const today = () => new Date().toLocaleDateString('sv');
-let s = { day: today(), sec:0, points:0, carry:0 };
+let s = { day: today(), sec:0, points:0, carry:0, stop:0, restFrom:0, armed:false };
 try { s = Object.assign(s, JSON.parse(localStorage.getItem(KEY))); } catch(e) {}
 if (s.fed) { s.points += (s.fed.plant + s.fed.animal) * 10; delete s.fed; delete s.kind; } // 예전 버전에서 쓴 포인트 돌려주기
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch(e) {} };
-function rollDay(){ if (s.day !== today()) { s.day = today(); s.sec = 0; } }
+function rollDay(){ if (s.day !== today()) { s.day = today(); s.sec = 0; s.armed = false; } }
 
 const FOCUS = 25*60, BREAK = 5*60, BONUS = 5;
-let focused = 0, breakEnd = 0, audio;
+let focused = 0, breakEnd = 0, session = 0, audio;
+const WARN_MS = 10*60*1000;
+const hms = sec => [sec/3600, sec/60%60, sec%60].map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
 const mmss = t => String(Math.floor(t/60)).padStart(2,'0') + ':' + String(Math.floor(t%60)).padStart(2,'0');
 function beep(){
   navigator.vibrate?.(500);
@@ -67,20 +87,29 @@ function render(){
   $('pomoInfo').textContent = !$('pomo').checked ? '' :
     breakEnd ? `☕ 휴식 ${mmss(Math.max(0, Math.ceil((breakEnd - Date.now())/1000)))}` :
     `🍅 남은 집중 ${mmss(Math.ceil(FOCUS - focused))}`;
-  let i = 0; while (i < STOPS.length-1 && s.points >= STOPS[i+1][0]) i++;
-  const next = STOPS[i+1];
-  $('place').textContent = STOPS[i][1];
-  $('stage').textContent = STOPS[i][2] + ' 도착';
-  $('bar').value = next ? (s.points - STOPS[i][0]) / (next[0] - STOPS[i][0]) : 1;
-  $('next').textContent = next ? `🚀 ${next[2]}까지 ${next[0]-s.points}P` : '태양계 끝까지 왔어! 🎉';
-  $('map').textContent = STOPS.map((p, n) => n === i ? '🚀' : n < i ? p[1] : '·').join(' ');
+  const i = s.stop, from = STOPS[i-1], now = STOPS[i], next = STOPS[i+1];
+  const cost = next ? next[0] - now[0] : 0;
+  $('fromIc').textContent = from ? from[1] : '·';
+  $('fromName').textContent = from ? from[2] : '출발 전';
+  $('nowIc').textContent = now[1];
+  $('nowName').textContent = now[2];
+  $('nextIc').textContent = next ? next[1] : '🎉';
+  $('nextName').textContent = next ? next[2] : '여행 완료';
+  $('bar').value = next ? Math.min(s.points / cost, 1) : 1;
+  $('map').innerHTML = STOPS.map((p, n) => n === i ? `<b>${p[2]}</b>` : p[2]).join(' › ');
+  $('go').disabled = !next || s.points < cost;
+  $('go').textContent = !next ? '태양계 끝 도착!' : s.points >= cost ? `🚀 ${next[2]} 출발 (${cost}P 사용)` : `🚀 출발까지 ${cost - s.points}P 더`;
   $('points').textContent = s.points;
-  const t = Math.floor(s.sec);
-  $('time').textContent = [t/3600, t/60%60, t%60].map(v => String(Math.floor(v)).padStart(2,'0')).join(':');
+  $('time').textContent = hms(Math.floor(s.sec));
+  $('session').textContent = hms(Math.floor(session));
 }
+$('go').onclick = () => {
+  const next = STOPS[s.stop+1], cost = next && next[0] - STOPS[s.stop][0];
+  if (next && s.points >= cost) { s.points -= cost; s.stop++; save(); render(); }
+};
 let stream, timer, wake, running = false, facing = 'environment';
 let lastTick = 0, lastMove = 0, prev = null;
-const IDLE_MS = 90000; // 읽거나 생각하는 시간은 봐줌
+const IDLE_MS = 30000; // 30초 가만있으면 멈춤
 const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 48;
 const ctx = canvas.getContext('2d', { willReadFrequently:true });
 
@@ -131,12 +160,13 @@ function tick(){
   }
   if (document.hidden || $('cam').readyState < 2) return;
   const m = motion();
-  if (m > .01 && m < .6) lastMove = now; // 너무 크면 카메라를 옮긴 것
+  if (m > .02 && m < .6) lastMove = now; // 너무 크면 카메라를 옮긴 것
   if (now - lastMove > IDLE_MS) $('status').textContent = '⏸ 움직임 없음';
   else {
     $('status').textContent = '🔥 집중 중';
     rollDay();
-    s.sec += dt; s.carry += dt;
+    s.sec += dt; s.carry += dt; session += dt;
+    s.restFrom = Date.now(); s.armed = true; $('warn').hidden = true;
     while (s.carry >= 60) { s.carry -= 60; s.points++; }
     if ($('pomo').checked) {
       focused += dt;
@@ -149,7 +179,6 @@ function tick(){
 
 function stop(msg){
   running = false;
-  breakEnd = 0;
   clearInterval(timer);
   stream?.getTracks().forEach(t => t.stop());
   wake?.release().catch(()=>{}); wake = null;
@@ -159,8 +188,8 @@ function stop(msg){
 async function keepAwake(){ try { wake = await navigator.wakeLock.request('screen'); } catch(e) {} }
 document.addEventListener('visibilitychange', () => { if (running && !document.hidden) keepAwake(); });
 
-$('start').onclick = async () => {
-  if (running) return stop();
+async function begin(fresh){
+  if (fresh) { session = 0; focused = 0; breakEnd = 0; $('warn').hidden = true; rollDay(); render(); }
   $('start').disabled = true;
   try { audio = audio || new AudioContext(); audio.resume(); } catch(e) {}
   $('status').textContent = '준비 중… (처음엔 조금 걸려)';
@@ -179,9 +208,22 @@ $('start').onclick = async () => {
     stop(e.name === 'NotAllowedError' ? '카메라 권한을 허용해 줘' : '카메라를 못 켰어');
   }
   $('start').disabled = false;
-};
-$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; if (running) { stop(); $('start').click(); } };
+}
+$('start').onclick = () => running ? stop() : begin(true);
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; if (running) { stop(); begin(false); } };
 $('pomo').onchange = () => { focused = 0; breakEnd = 0; render(); };
+// 긴 휴식·종료를 누르면 경고 안 함
+function rest(msg){ stop(msg); s.armed = false; breakEnd = 0; $('warn').hidden = true; save(); render(); }
+$('long').onclick = () => rest('🛌 긴 쉬는 시간');
+$('end').onclick = () => { rollDay(); rest(`🏁 오늘 끝! 총 ${hms(Math.floor(s.sec))} 집중했어`); };
+$('warnOk').onclick = () => { $('warn').hidden = true; };
+function checkRest(){
+  rollDay();
+  if (s.armed && !document.hidden && Date.now() - s.restFrom >= WARN_MS) {
+    s.armed = false; save(); $('warn').hidden = false; beep();
+  }
+}
+setInterval(checkRest, 1000);
 rollDay(); render();
 </script>
 </body>
